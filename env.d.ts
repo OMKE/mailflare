@@ -83,6 +83,7 @@ interface CloudflareEnv {
 	GITHUB_UPDATE_REPO?: string;
 	/** "node" when served by the self-hosted runtime in server/, "vercel" on Vercel; unset on Workers. */
 	MAILFLARE_RUNTIME?: "node" | "vercel";
+	MAILFLARE_UNLOCK_ACCOUNTS?: string;
 	/** Shared secret the Cloudflare email relay signs inbound webhooks with (self-hosted only). */
 	INBOUND_WEBHOOK_SECRET?: string;
 	BACKUP_RECOVERY_SECRET?: string;

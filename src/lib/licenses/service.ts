@@ -6,6 +6,7 @@ import { LICENSE_PRODUCT_IDS } from "./constants";
 import { callPaymugLicenseApi } from "./paymug";
 import type { LicenseEntitlements, LicensePlan, LicenseStatus, PaymugLicenseAction } from "./types";
 import { hashLicenseKey, normalizeLicensePlan, parseFeatures } from "./utils";
+import { isAccountsUnlocked, UNLOCKED_ENTITLEMENTS } from "./unlock";
 
 const LICENSE_SETTINGS_ID = "default";
 
@@ -53,6 +54,7 @@ export async function getLicenseStatus(env: CloudflareEnv): Promise<LicenseStatu
 }
 
 export async function getLicenseEntitlements(env: CloudflareEnv): Promise<LicenseEntitlements> {
+	if (isAccountsUnlocked(env)) return { ...UNLOCKED_ENTITLEMENTS };
 	try {
 		const status = await getLicenseStatus(env);
 		// Pro adds accounts up to its seat limit; Team is unlimited and also unlocks shared mailboxes.
