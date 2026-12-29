@@ -776,6 +776,23 @@ export const emailSuppressions = sqliteTable(
 	],
 );
 
+/** Outgoing recipients, bounces and complaints per sending domain and UTC day, for the Deliverability graph. `id` is `<domain_id>:<day>`. */
+export const deliveryDailyStats = sqliteTable(
+	"delivery_daily_stats",
+	{
+		id: text("id").primaryKey(),
+		domainId: text("domain_id").notNull().references(() => domains.id, { onDelete: "cascade" }),
+		day: text("day").notNull(),
+		sent: integer("sent").notNull().default(0),
+		bounced: integer("bounced").notNull().default(0),
+		complained: integer("complained").notNull().default(0),
+	},
+	(t) => [
+		index("delivery_daily_stats_domain_day_idx").on(t.domainId, t.day),
+		index("delivery_daily_stats_day_idx").on(t.day),
+	],
+);
+
 /** DMARC reporting per sending domain. No row means off. */
 export const domainDeliverability = sqliteTable("domain_deliverability", {
 	domainId: text("domain_id").primaryKey().references(() => domains.id, { onDelete: "cascade" }),
@@ -1673,6 +1690,47 @@ export const webauthnChallenges = sqliteTable(
 );
 
 /**
+ * One OIDC sign-in, link or hand-off ticket in flight. Single-use, bound to a browser cookie; for a ticket,
+ * `state_hash` holds the SHA-256 of the ticket and the nonce and verifier are null.
+ */
+export const oidcAttempts = sqliteTable(
+	"oidc_attempts",
+	{
+		id: text("id").primaryKey(),
+		stateHash: text("state_hash").notNull().unique(),
+		purpose: text("purpose", { enum: ["login", "link", "ticket", "setup", "setup_link"] }).notNull(),
+		nonceHash: text("nonce_hash"),
+		codeVerifier: text("code_verifier"),
+		userId: text("user_id").references(() => users.id, { onDelete: "cascade" }),
+		bindingHash: text("binding_hash").notNull(),
+		expiresAt: timestamp("expires_at").notNull(),
+		usedAt: timestamp("used_at"),
+		createdAt: timestamp("created_at")
+			.notNull()
+			.$defaultFn(() => new Date()),
+	},
+	(t) => [index("oidc_attempts_user_idx").on(t.userId), index("oidc_attempts_expires_idx").on(t.expiresAt)],
+);
+
+/** An account's link to one identity at an OIDC issuer; a login finds the user by (issuer, subject) only. */
+export const userIdentities = sqliteTable(
+	"user_identities",
+	{
+		id: text("id").primaryKey(),
+		issuer: text("issuer").notNull(),
+		subject: text("subject").notNull(),
+		userId: text("user_id")
+			.notNull()
+			.references(() => users.id, { onDelete: "cascade" }),
+		createdAt: timestamp("created_at")
+			.notNull()
+			.$defaultFn(() => new Date()),
+		lastLoginAt: timestamp("last_login_at"),
+	},
+	(t) => [uniqueIndex("user_identities_subject_idx").on(t.issuer, t.subject), uniqueIndex("user_identities_user_issuer_idx").on(t.userId, t.issuer)],
+);
+
+/**
  * A short-lived, single-use permission to enrol a passkey. Created for the
  * first-run passkey account, a recovery-code flow, or an administrator who
  * sends a recovery link. Never a session: it may only reach enrolment routes.
@@ -1770,7 +1828,7 @@ export const appSettings = sqliteTable("app_settings", {
 	/** Per-user Drive storage cap in bytes; null means unlimited. */
 	driveStorageLimitBytes: integer("drive_storage_limit_bytes"),
 	resendApiKey: text("resend_api_key"),
-	/** JSON: AWS access key, secret and region (see packages/plugin-email-ses/src/config.ts). */
+	/** JSON: AWS access key, secret and region (see extensions/plugin-email-ses/src/config.ts). */
 	awsConfig: text("aws_config"),
 	/** JSON: the shared SES inbound resources Mailflare created (bucket, topic, rule set, webhook token). */
 	sesReceiving: text("ses_receiving"),
@@ -1815,7 +1873,7 @@ export const appSettings = sqliteTable("app_settings", {
 	/** Resend webhook for email.bounced and email.complained; separate from the receiving webhook above. */
 	resendEventsWebhookId: text("resend_events_webhook_id"),
 	resendEventsWebhookSecret: text("resend_events_webhook_secret"),
-	/** JSON: the SNS topic, URL token and SES identities that feed bounces and complaints (see packages/plugin-email-ses/src/feed.ts). */
+	/** JSON: the SNS topic, URL token and SES identities that feed bounces and complaints (see extensions/plugin-email-ses/src/feed.ts). */
 	sesFeedback: text("ses_feedback"),
 	updatedAt: timestamp("updated_at")
 		.notNull()
@@ -2169,4 +2227,6 @@ export const schema = {
 	agentSendApprovals,
 	mcpKeyMailboxes,
 	importJobs,
+	oidcAttempts,
+	userIdentities,
 };

@@ -3,34 +3,30 @@
  * Chooses the plugins of this build and writes `src/plugins/generated*` with static imports, so a plugin that
  * is not listed never reaches the bundle. Runs before every dev server, build and test (`db:bundle`).
  *
- * Inputs: packages/* with a "mailflare" field in package.json, `mailflare.config.json`, and the optional
+ * Inputs: extensions/* (not the versioned folders) with a "mailflare" field in package.json, `mailflare.config.json`, and the optional
  * MAILFLARE_PLUGINS_PRESET (minimal, full, legacy).
  */
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, transform } from "esbuild";
-import { buildDatabaseDriver, dependencyMap, importViolation, oldNameMap, orderByDependencies, parseListFile, patchesGlobals, PLUGIN_ORGANIZATION, renameDependencies, requiredPluginProblems, scanCorePaths, schemaTableNames, selectPlugins, storageRequired, validateAppPaths, validateListVersions, validateOwnedTables, validateSdkRanges } from "./resolve-plugins-utils.mjs";
+import { pluginFolders } from "./plugin-dirs.mjs";
+import { checkMigrationFiles, readMigrationFiles } from "./plugin-migration-files.mjs";
+import { ALWAYS_BUILT, buildDatabaseDriver, DEFAULT_CONFIG_TEXT, dependencyMap, importViolation, oldNameMap, orderByDependencies, parseListFile, patchesGlobals, PLUGIN_ORGANIZATION, renameDependencies, requiredPluginProblems, scanCorePaths, schemaTableNames, selectPlugins, storageRequired, validateAppPaths, validateSettingAddresses, validateListVersions, withDependencies, withMinimumVersions, keepPreviousProviders, validateOwnedTables, validateSdkRanges, pluginOwners } from "./resolve-plugins-utils.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const packagesDir = join(root, "packages");
 const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
 
 function readCatalog() {
 	const seen = new Map();
-	return [packagesDir]
-		.filter((base) => existsSync(base))
-		.flatMap((base) => readdirSync(base).sort().map((directory) => ({ base, directory })))
-		.flatMap(({ base, directory }) => {
-			const manifest = join(base, directory, "package.json");
-			if (!existsSync(manifest)) return [];
-			const pkg = readJson(manifest);
-			if (!pkg.mailflare) return [];
-			if (seen.has(pkg.mailflare.id)) throw new Error(`Plugin ${pkg.mailflare.id} is in both ${seen.get(pkg.mailflare.id)} and ${relative(root, join(base, directory))}; take it out of mailflare.config.json or remove the built-in copy`);
-			seen.set(pkg.mailflare.id, relative(root, join(base, directory)));
-			return [{ ...pkg.mailflare, ...(pkg.mailflare.app ? { app: { order: 100, ...pkg.mailflare.app } } : {}), package: pkg.name, version: pkg.version, directory: join(base, directory), dependencies: Object.keys({ ...pkg.dependencies, ...pkg.peerDependencies }), ui: !!pkg.exports?.["./ui"], databaseDriver: !!pkg.exports?.["./driver"], mailConnector: !!pkg.exports?.["./mail"], platformConnector: !!pkg.exports?.["./platform"], videoProvider: !!pkg.exports?.["./video"], appRoutes: !!pkg.exports?.["./routes"], appPages: !!pkg.exports?.["./pages"] }];
-		});
+	return pluginFolders(root).filter(({ manifest }) => manifest.mailflare).map(({ name, directory, manifest: pkg, checkout }) => {
+		const { id, app } = pkg.mailflare;
+		if (seen.has(id)) throw new Error(`Plugin ${id} is in both extensions/${seen.get(id)} and extensions/${name}; remove one of them`);
+		seen.set(id, name);
+		// The real folder behind the link of a download: esbuild reports real paths, which guardImports compares with it.
+		return { ...pkg.mailflare, ...(app ? { app: { order: 100, ...app } } : {}), package: pkg.name, version: pkg.version, directory: realpathSync(directory), checkout, dependencies: Object.keys({ ...pkg.dependencies, ...pkg.peerDependencies }), ui: !!pkg.exports?.["./ui"], databaseDriver: !!pkg.exports?.["./driver"], mailConnector: !!pkg.exports?.["./mail"], platformConnector: !!pkg.exports?.["./platform"], videoProvider: !!pkg.exports?.["./video"], appRoutes: !!pkg.exports?.["./routes"], appPages: !!pkg.exports?.["./pages"] };
+	});
 }
 
 /**
@@ -106,7 +102,7 @@ async function requiredPlugins(catalog) {
 	// An id written here may be an old name of a renamed plugin.
 	const renamed = oldNameMap(catalog);
 	const current = (id) => renamed.get(id) ?? id;
-	const wanted = [...(viaD1 ? ["db-d1"] : []), ...(storage ? [storage] : [])].map(current);
+	const wanted = [...(viaD1 ? ["db-d1"] : []), ...ALWAYS_BUILT, ...(storage ? [storage] : [])].map(current);
 	const problems = requiredPluginProblems(catalog, wanted, driver && !viaD1 ? [driver] : []);
 	if (problems.length) throw new Error(problems.join("\n"));
 	return catalog.filter((plugin) => (driver && plugin.driver === driver) || wanted.includes(plugin.id)).map((plugin) => plugin.id);
@@ -114,36 +110,6 @@ async function requiredPlugins(catalog) {
 
 /** Drivers served by the D1 connector: the binding itself and the local SQLite files shaped like it. */
 const LOCAL_DRIVERS = ["d1", "better-sqlite3", "bun-sqlite"];
-
-/** Plugin folder name per dialect, under `packages/<plugin>/migrations/`. */
-const MIGRATION_FOLDERS = { sqlite: "sqlite", postgres: "pg", mysql: "mysql" };
-const BREAKPOINT = "--> statement-breakpoint";
-
-/** The numbered SQL files of a plugin, per dialect. A baseline is the file whose name ends in `_baseline`. */
-function readMigrationFiles(plugin) {
-	const result = {};
-	for (const [dialect, folder] of Object.entries(MIGRATION_FOLDERS)) {
-		const directory = join(plugin.directory, "migrations", folder);
-		const files = existsSync(directory) ? readdirSync(directory).filter((name) => name.endsWith(".sql")).sort() : [];
-		result[dialect] = files.map((file) => ({
-			name: file.replace(/\.sql$/, ""),
-			...(/_baseline\.sql$/.test(file) ? { baseline: true } : {}),
-			statements: readFileSync(join(directory, file), "utf8").split(BREAKPOINT).map((part) => part.trim()).filter(Boolean),
-		}));
-	}
-	return result;
-}
-
-/** A plugin that owns tables ships a baseline and numbered files for all three dialects, with the same names. */
-function checkMigrationFiles(plugin, files) {
-	if (!plugin.tables?.length) {
-		if (Object.values(files).some((list) => list.length)) throw new Error(`Plugin ${plugin.id} has migration files but lists no tables`);
-		return;
-	}
-	const names = Object.fromEntries(Object.entries(files).map(([dialect, list]) => [dialect, list.map((file) => file.name).join(",")]));
-	if (!files.sqlite.length || !files.sqlite[0].baseline) throw new Error(`App ${plugin.id} owns tables but has no 0000_baseline.sql in migrations/sqlite`);
-	if (new Set(Object.values(names)).size !== 1) throw new Error(`App ${plugin.id}: the migration files differ between dialects (${JSON.stringify(names)})`);
-}
 
 /** Trigger functions a PostgreSQL baseline creates; cleanup drops them with the tables. */
 function pluginFunctions(files) {
@@ -155,22 +121,25 @@ const identifier = (id) => id.replace(/-(\w)/g, (_, letter) => letter.toUpperCas
 async function main() {
 	// A plugin that needs another by an old id keeps working: the dependency is read as the current id.
 	const catalog = renameDependencies(readCatalog());
-	validateOwnedTables(catalog, schemaTableNames(readFileSync(join(root, "src", "db", "schema", "index.ts"), "utf8")));
+	const coreTables = new Set(schemaTableNames(readFileSync(join(root, "src", "db", "schema", "index.ts"), "utf8")));
 	const migrationFiles = new Map(catalog.map((plugin) => [plugin.id, readMigrationFiles(plugin)]));
-	for (const plugin of catalog) checkMigrationFiles(plugin, migrationFiles.get(plugin.id));
+	validateOwnedTables(catalog, coreTables, migrationFiles);
+	for (const plugin of catalog) checkMigrationFiles(plugin, migrationFiles.get(plugin.id), coreTables);
 	const listPath = join(root, "mailflare.config.json");
 	let list = null;
-	if (existsSync(listPath)) {
-		try {
-			list = parseListFile(readFileSync(listPath, "utf8"));
-		} catch (error) {
-			// An unreadable list builds everything rather than removing a feature.
-			console.warn(`mailflare.config.json is unreadable, building every plugin: ${error.message}`);
-		}
+	try {
+		list = parseListFile(existsSync(listPath) ? readFileSync(listPath, "utf8") : DEFAULT_CONFIG_TEXT);
+	} catch (error) {
+		// An unreadable list builds everything rather than removing a feature.
+		console.warn(`mailflare.config.json is unreadable, building every plugin: ${error.message}`);
 	}
 	const coreVersion = readJson(join(root, "package.json")).version;
 	validateSdkRanges(catalog, readJson(join(root, "src", "plugins", "sdk", "package.json")).version);
-	validateListVersions(catalog, list?.entries);
+	if (list?.entries.length) {
+		list.entries = withDependencies(withMinimumVersions(keepPreviousProviders(list.entries, list.disabled)), catalog, list.disabled);
+		list.plugins = list.entries.map((entry) => entry.id);
+	}
+	validateListVersions(catalog, list?.entries, { checkoutsWin: !process.env.CI });
 	const preset = process.env.MAILFLARE_PLUGINS_PRESET?.trim() || undefined;
 	const { ids, warnings } = selectPlugins({ catalog, list, preset, coreVersion, required: await requiredPlugins(catalog) });
 	for (const warning of warnings) console.warn(warning);
@@ -180,6 +149,7 @@ async function main() {
 	// An app may open its own address, but not one Mailflare serves itself or another app owns.
 	const coreAddresses = scanCorePaths(root);
 	validateAppPaths(selected, coreAddresses);
+	validateSettingAddresses(selected, root);
 	for (const plugin of selected) await guardImports(plugin);
 
 	publishAppIcons(catalog);
@@ -196,6 +166,9 @@ export const plugins: PluginDefinition[] = [${selected.map((plugin) => identifie
 import type { PluginUi } from "@mailflare/plugin-sdk/ui";
 ${withUi.map((plugin) => `import ${identifier(plugin.id)} from "${plugin.package}/ui";\n`).join("")}
 export const pluginUis: PluginUi[] = [${withUi.map((plugin) => identifier(plugin.id)).join(", ")}];
+
+/** The app each of those plugins belongs to; a plugin without one is left out. */
+export const pluginApps: Record<string, string> = ${JSON.stringify(pluginOwners(withUi, selected))};
 `);
 	const drivers = selected.filter((plugin) => plugin.databaseDriver);
 	writeFileSync(join(output, "generated-db.ts"), `// Written by scripts/resolve-plugins.mjs. Database connectors, loaded before any plugin host exists.
@@ -240,7 +213,7 @@ export const appPages: Record<string, Record<string, ComponentType<any>>> = {${w
 	writeFileSync(join(output, "generated-apps.ts"), `// Written by scripts/resolve-plugins.mjs. The apps in this build: menu entry and the addresses each one owns.
 import type { BuiltApp } from "./app-types";
 
-export const builtApps: BuiltApp[] = ${JSON.stringify(apps.map((plugin) => ({ id: plugin.id, name: plugin.name, labelKey: plugin.app.labelKey ?? null, href: plugin.app.href, icon: plugin.app.icon ?? "/icon-96.png", menu: !!plugin.app.menu, order: plugin.app.order, account: plugin.app.account ?? null, paths: [plugin.app.href, ...(plugin.app.pages ?? [])] })), null, "\t")};
+export const builtApps: BuiltApp[] = ${JSON.stringify(apps.map((plugin) => ({ id: plugin.id, name: plugin.name, labelKey: plugin.app.labelKey ?? null, href: plugin.app.href, icon: plugin.app.icon ?? "/icon-96.png", menu: !!plugin.app.menu, order: plugin.app.order, account: plugin.app.account ?? null, paths: [plugin.app.href, ...(plugin.app.pages ?? [])], settings: plugin.app.settings ?? null })), null, "\t")};
 `);
 	// Migrations of the plugins in this build, each after the plugins it needs; the host applies them after core.
 	const migrationPlugins = orderByDependencies(selected).filter((plugin) => plugin.tables?.length).map((plugin) => ({ id: plugin.id, tables: plugin.tables, migrations: migrationFiles.get(plugin.id) }));
@@ -278,7 +251,8 @@ export const builtApps: BuiltApp[] = ${JSON.stringify(apps.map((plugin) => ({ id
 		};
 	});
 	const buildId = createHash("sha256").update(JSON.stringify([coreVersion, ids, available.map((plugin) => [plugin.id, plugin.version])])).digest("hex").slice(0, 16);
-	writeFileSync(join(output, "catalog.json"), `${JSON.stringify({ buildId, coreVersion, organization: PLUGIN_ORGANIZATION, preset: preset ?? null, entry, coreAddresses, included: ids, available }, null, "\t")}\n`);
+	const pluginTableOrder = orderByDependencies(catalog).flatMap((plugin) => (plugin.tables ?? []).filter((table) => !coreTables.has(table)));
+	writeFileSync(join(output, "catalog.json"), `${JSON.stringify({ buildId, coreVersion, organization: PLUGIN_ORGANIZATION, preset: preset ?? null, entry, coreAddresses, included: ids, available, pluginTableOrder }, null, "\t")}\n`);
 	console.log(`Plugins in this build: ${ids.join(", ") || "none"}`);
 }
 

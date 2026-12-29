@@ -8,14 +8,16 @@ import { useLanguage } from "@/components/language-provider";
 import { useSelectedMailbox } from "@/components/mailbox-provider";
 import { headerButtonClass } from "@/components/page-header-utils";
 import { useSettingsFilter } from "@/components/use-settings-filter";
-import { Dialog, DialogContent, DialogTitle, Skeleton, ToolbarButton } from "@/design-system";
+import { Dialog, DialogContent, DialogTitle, setDialogReplaceHost, Skeleton, ToolbarButton } from "@/design-system";
 import { InboxSwitcher } from "./inbox-switcher";
 import { SettingsModalContext } from "./settings-modal-context";
 import { canonicalSettingsValue, getSettingsHref, parseSettingsParam, SETTINGS_PARAM, type SettingsSection } from "./settings-modal-utils";
 import { SettingsNav } from "./settings-nav";
-import { settingsNavSections } from "./settings-nav-utils";
+import { settingsNavSectionsFor } from "./settings-nav-utils";
+import { AppSettingsScreen } from "@/plugins/app-settings-screen";
+import { useAppSettings } from "@/plugins/use-app-settings";
 
-const LOADERS: Record<SettingsSection, () => Promise<{ default: ComponentType }>> = {
+const LOADERS: Record<Exclude<SettingsSection, "apps">, () => Promise<{ default: ComponentType }>> = {
 	"appearance": () => import("@/app/(settings)/settings/appearance/page"),
 	"account": () => import("@/app/(settings)/settings/account/page"),
 	"inbox": () => import("@/app/(settings)/settings/inbox/page"),
@@ -29,7 +31,7 @@ const loadMailboxPage = () => import("@/app/(admin)/mailboxes/[id]/page");
 
 const PAGES = Object.fromEntries(
 	Object.entries(LOADERS).map(([section, load]) => [section, lazy(load)]),
-) as unknown as Record<SettingsSection, ComponentType>;
+) as unknown as Record<keyof typeof LOADERS, ComponentType>;
 const MailboxPage = lazy(loadMailboxPage);
 
 /** Shown while a page's code loads, so the switch is never a blank pane. */
@@ -46,13 +48,14 @@ function PageSkeleton() {
 /** One opened page. Memoized, so a tab switch re-renders only the page that appears and the one that hides. */
 const KeptPage = memo(function KeptPage({ pageKey, active, sub, mailboxesBase, setRef }: { pageKey: string; active: boolean; sub?: string; mailboxesBase: string; setRef: (node: HTMLDivElement | null) => void }) {
 	const mailboxId = pageKey.startsWith("mailbox:") ? pageKey.slice(8) : undefined;
-	const Page = PAGES[pageKey as SettingsSection];
+	const Page = PAGES[pageKey as keyof typeof LOADERS];
+	const appPath = pageKey.startsWith("apps/") ? pageKey.slice(5).split("/") : undefined;
 	const activeSub = active ? sub : undefined;
 	const context = useMemo(() => ({ mailboxesBase, mailboxId, sub: activeSub }), [mailboxesBase, mailboxId, activeSub]);
 	return (
 		<div ref={active ? setRef : undefined} hidden={!active} className={active ? "flex flex-1 flex-col" : undefined}>
 			<SettingsModalContext.Provider value={context}>
-				<Suspense fallback={<PageSkeleton />}>{mailboxId ? <MailboxPage /> : <Page />}</Suspense>
+				<Suspense fallback={<PageSkeleton />}>{appPath ? <AppSettingsScreen scope="user" path={appPath} /> : mailboxId ? <MailboxPage /> : <Page />}</Suspense>
 			</SettingsModalContext.Provider>
 		</div>
 	);
@@ -76,11 +79,13 @@ export function SettingsModal({ hideButton = false }: { hideButton?: boolean }) 
 	const value = picked ?? urlValue;
 	const open = value !== null;
 	const { section, sub, mailboxId, pluginId } = parseSettingsParam(value ?? "");
-	const pageKey = mailboxId ? `mailbox:${mailboxId}` : section;
+	const pageKey = mailboxId ? `mailbox:${mailboxId}` : section === "apps" && sub ? `apps/${sub}` : section;
 	const label = t("account.settings");
 	const { selectedMailbox } = useSelectedMailbox();
 	const [query, setQuery] = useState("");
 	const [content, setContent] = useState<HTMLDivElement | null>(null);
+	// The layer other dialogs draw in while settings is open, so they replace this view instead of stacking on it.
+	const [viewHost, setViewHost] = useState<HTMLDivElement | null>(null);
 	const scroller = useRef<HTMLDivElement>(null);
 	// Pages already opened stay mounted (hidden) until the modal closes, so going back is instant and keeps their loaded data.
 	const mailboxKey = selectedMailbox?.id ?? "";
@@ -88,7 +93,8 @@ export function SettingsModal({ hideButton = false }: { hideButton?: boolean }) 
 	const mailboxesBase = getSettingsHref(pathname, search, "mailboxes");
 	const keys = open ? [...new Set([...(visited.mailbox === mailboxKey ? visited.keys : []), pageKey])] : [];
 	const needle = query.trim().toLocaleLowerCase();
-	const pageLabelKey = settingsNavSections.flatMap((group) => group.items).find((item) => item.href === `/settings/${section}`)?.labelKey;
+	const appSettings = useAppSettings("user");
+	const pageLabelKey = settingsNavSectionsFor(appSettings).flatMap((group) => group.items).find((item) => item.href === `/settings/${pageKey === section || mailboxId ? section : pageKey}`)?.labelKey;
 	// Searching for the page's own name keeps the whole page.
 	const searchedPageName = needle !== "" && pageLabelKey !== undefined && t(pageLabelKey).toLocaleLowerCase().includes(needle);
 	const noMatch = useSettingsFilter(content, query, searchedPageName);
@@ -119,6 +125,11 @@ export function SettingsModal({ hideButton = false }: { hideButton?: boolean }) 
 	}
 
 	useEffect(() => {
+		setDialogReplaceHost(open ? viewHost : null);
+		return () => setDialogReplaceHost(null);
+	}, [open, viewHost]);
+
+	useEffect(() => {
 		scroller.current?.scrollTo({ top: 0 });
 	}, [pageKey]);
 
@@ -145,7 +156,7 @@ export function SettingsModal({ hideButton = false }: { hideButton?: boolean }) 
 		<>
 			{!hideButton && <ToolbarButton label={label} icon={<Settings className="h-5 w-5" />} className={headerButtonClass} onClick={() => router.push(getSettingsHref(pathname, search, "appearance"), { scroll: false })} aria-haspopup="dialog" aria-expanded={open} />}
 			<Dialog open={open} onOpenChange={(next) => { if (next) return; setQuery(""); setPicked(null); clearSettingsCache(); router.replace(getSettingsHref(pathname, search, null), { scroll: false }); }}>
-				<DialogContent aria-describedby={undefined} onClickCapture={onClickCapture} className="flex h-5/6 w-11/12 max-w-5xl flex-col overflow-hidden bg-canvas p-0 max-md:h-dvh max-md:max-h-none max-md:w-full max-md:max-w-none max-md:rounded-none max-md:pt-[env(safe-area-inset-top)] max-md:pb-[env(safe-area-inset-bottom)]" closeClassName="z-20 max-md:top-[calc(env(safe-area-inset-top)+1rem)]">
+				<DialogContent replaceable={false} aria-describedby={undefined} onClickCapture={onClickCapture} className="flex h-5/6 w-11/12 max-w-5xl flex-col overflow-hidden bg-canvas p-0 max-md:h-dvh max-md:max-h-none max-md:w-full max-md:max-w-none max-md:rounded-none max-md:pt-[env(safe-area-inset-top)] max-md:pb-[env(safe-area-inset-bottom)]" closeClassName="z-20 max-md:top-[calc(env(safe-area-inset-top)+1rem)]">
 					<DialogTitle className="sr-only">{label}</DialogTitle>
 					<div className="flex min-h-0 flex-1 flex-col md:flex-row">
 						<SettingsNav section={pluginId ? `plugins/${pluginId}` : sub ? `${section}/${sub}` : section} getHref={(next) => getSettingsHref(pathname, search, next)} query={query} onQueryChange={setQuery} account={<InboxSwitcher />} />
@@ -160,6 +171,7 @@ export function SettingsModal({ hideButton = false }: { hideButton?: boolean }) 
 							</div>
 						</div>
 					</div>
+					<div ref={setViewHost} className="pointer-events-none absolute inset-0 z-20" />
 				</DialogContent>
 			</Dialog>
 		</>

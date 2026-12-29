@@ -16,6 +16,32 @@ export type AppEntry = {
 	routes: string[];
 	/** Address prefixes the app owns besides `href`: it serves everything below them. */
 	pages: string[];
+	/** The admin and user settings screens the app registers. Older Mailflare ignores it. */
+	settings?: AppSettingDeclaration[];
+};
+
+/** One settings screen an app registers (`mailflare.app.settings`). */
+export type AppSettingDeclaration = {
+	/** Listed in Admin, or in a person's own Settings. */
+	scope: "admin" | "user";
+	/** Key of the screen in the app's `pages` export: `admin/…` or `settings/…` when there is no `address`. */
+	page: string;
+	/** Translation key or plain name. */
+	label: string;
+	/** A name from core's settings icons; anything else shows the plugin icon. */
+	icon?: string;
+	/** Who sees it. Default: `primary` in Admin, `none` in Settings. */
+	permission?: "primary" | "domains" | "users" | "mailboxes" | "none";
+	/** An address core already serves for this app. Without it the screen gets a general address. */
+	address?: string;
+	/** Admin only: also a card on the admin overview, with this text. */
+	description?: string;
+	/** Translation key prefixes the settings search looks through. */
+	search?: string[];
+	/** User only: list the main screen first among the sub pages, as General. */
+	mainPage?: boolean;
+	/** User only: sub pages. `when: "send-as"` hides one while Send as is switched off. */
+	children?: { id: string; label: string; when?: "send-as" }[];
 };
 
 export type CatalogPlugin = {
@@ -42,13 +68,13 @@ export type CatalogPlugin = {
 	driver?: string;
 	/** The provider id of a mail connector plugin (the value a domain stores). */
 	provider?: string;
-	/** Directory under `packages/`, for reading the same package upstream. */
+	/** Directory under `extensions/`, for reading the same package upstream. */
 	package?: string;
 	/** Only for `kind: "app"`. */
 	app?: AppEntry;
-	/** Apps only: tables this app owns (its migrations create them, "Remove data" drops them). */
+	/** Persistent tables owned by this plugin and created by its migrations. */
 	tables?: string[];
-	/** Apps only: columns that hold object-storage keys, so a backup can record the files this app refers to. */
+	/** Columns that hold object-storage keys so a backup can record the files the plugin refers to. */
 	files?: { table: string; column: string }[];
 	/** Plugin SDK range this plugin works with. */
 	sdk?: string;
@@ -69,7 +95,7 @@ export type CatalogPlugin = {
 /** An address Mailflare itself serves: a page, an API route or a file in `public`. Written by the resolver so Admin can tell what is taken. */
 export type CoreAddress = { segments: string[]; catchAll: boolean; file: string; owner?: string };
 
-export type PluginCatalog = { buildId: string; coreVersion: string; /** The GitHub account that holds plugins named without an owner. */ organization?: string; preset: string | null; /** The app an account opens first (`entry` in `mailflare.config.json`). */ entry?: string; /** What Mailflare serves itself: `pages` by browser address, `api` by address below /api. */ coreAddresses?: { pages: CoreAddress[]; api: CoreAddress[] }; included: string[]; available: CatalogPlugin[] };
+export type PluginCatalog = { buildId: string; coreVersion: string; /** The GitHub account that holds plugins named without an owner. */ organization?: string; preset: string | null; /** The app an account opens first (`entry` in `mailflare.config.json`). */ entry?: string; /** What Mailflare serves itself: `pages` by browser address, `api` by address below /api. */ coreAddresses?: { pages: CoreAddress[]; api: CoreAddress[] }; included: string[]; available: CatalogPlugin[]; /** Tables outside the core schema, in restore order. */ pluginTableOrder?: string[] };
 
 export type PluginUsage = { used: boolean; reason: string | null };
 

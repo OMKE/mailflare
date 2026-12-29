@@ -1,4 +1,4 @@
-import type { ComponentType } from "react";
+import type { ComponentType, ReactNode } from "react";
 
 /** What a notes plugin tells the toolbar and each email's menu about the open conversation. */
 export type ConversationNotesControls = {
@@ -30,8 +30,10 @@ export type PluginSlotProps = {
 	"settings.compose": Record<never, never>;
 	"domains.detail": { domain: { id: string; hostname: string; sendingProvider: string; receivingProvider: string }; runtime: string };
 	"admin.page": Record<never, never>;
-	/** Replaces the Email left menu below Compose; the normal menu shows when no plugin fills it. */
-	"mail.navigation": Record<never, never>;
+	/** Replaces the Email left menu below Compose; the normal menu shows when no plugin fills it. A plugin may render `normal` itself. */
+	"mail.navigation": { normal?: ReactNode };
+	/** A plugin's own admin settings page, listed under its app in the Admin menu. Primary admin only. Added in SDK 1.3.0. */
+	"admin.plugins": Record<never, never>;
 	/** A plugin's own block on Settings -> Plugins. */
 	"settings.plugins": Record<never, never>;
 };
@@ -40,7 +42,7 @@ export type PluginSlotName = keyof PluginSlotProps;
 
 export type PluginUi = {
 	id: string;
-	/** The plugin's own entry under Plugins in Settings; used with the `settings.plugins` slot. */
-	settings?: { title: string; description?: string };
+	/** The plugin's own entry under Plugins in Settings; used with the `settings.plugins` and `admin.plugins` slots. */
+	settings?: { title: string; description?: string; /** The page draws its own white boxes. */ bare?: boolean };
 	slots: { [K in PluginSlotName]?: ComponentType<PluginSlotProps[K]> };
 };

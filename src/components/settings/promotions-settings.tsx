@@ -1,6 +1,6 @@
 "use client";
 
-import { Table } from "@/design-system";
+import { Skeleton, Table, EmptyState, Panel } from "@/design-system";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLanguage } from "@/components/language-provider";
@@ -10,7 +10,6 @@ import { getMailboxAddress } from "@/components/messages/utils";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { readSettingsCache, writeSettingsCache } from "./settings-cache";
-import { Skeleton } from "@/components/ui/skeleton";
 import { authFetch } from "@/lib/auth/client";
 import { dispatchMessagesChanged } from "@/lib/messages/change-events";
 import {
@@ -109,21 +108,21 @@ export function PromotionsSettings() {
 		}
 	}
 
-	if (!isLoading && mailboxes.length === 0) return <p className="text-sm text-neutral-500">{t("settings.promotions.noMailboxes")}</p>;
+	if (!isLoading && mailboxes.length === 0) return <Panel><EmptyState className="text-sm">{t("settings.promotions.noMailboxes")}</EmptyState></Panel>;
 
 	return (
 		<Table>
 			<thead>
 				<tr>
 					<th>{t("subscriptions.mailbox")}</th>
-					<th className="text-right">{t("subscriptions.col.category")}</th>
+					<th className="text-end">{t("subscriptions.col.category")}</th>
 				</tr>
 			</thead>
 			<tbody>
 				{isLoading && [0, 1].map((index) => (
 					<tr key={index} aria-hidden="true">
 						<td><Skeleton className="h-4 w-48" /><Skeleton className="mt-1.5 h-4 w-72 max-w-full" /></td>
-						<td><Skeleton className="ml-auto h-9 w-24" /></td>
+						<td><Skeleton className="ms-auto h-9 w-24" /></td>
 					</tr>
 				))}
 				{!isLoading && mailboxes.map((mailbox) => (
@@ -190,7 +189,7 @@ function MailboxRow({ mailbox, state, onChange, onRetry, onReload }: MailboxRowP
 			</td>
 			<td>
 				{!state || state.status === "loading" ? (
-					<Skeleton className="ml-auto h-9 w-24" />
+					<Skeleton className="ms-auto h-9 w-24" />
 				) : state.status === "error" ? (
 					<span className="flex items-center justify-end gap-3 text-red-600">
 						<span role="alert">{t("settings.promotions.loadFailed")}</span>
