@@ -1,6 +1,6 @@
 {
   "name": "mailflare",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "private": true,
   "workspaces": [
     "src/plugins/sdk"
@@ -67,7 +67,7 @@
       }
     }
   },
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "MIT",
   "dependencies": {
     "@ai-sdk/anthropic": "4.0.63",
     "@ai-sdk/openai": "4.0.75",
